@@ -1,0 +1,90 @@
+@import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=Playfair+Display:ital,wght@0,400;0,600;0,700;1,400&family=Space+Grotesk:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap');
+@import "tailwindcss";
+
+/*
+ * Tokens visuais.
+ *
+ * Os valores abaixo estão em forma literal porque o Tailwind v4 precisa
+ * resolvê-los em tempo de build para gerar:
+ *   - as classes utilitárias (bg-brand-*, text-brand-*, border-brand-*)
+ *   - as variantes com opacidade (bg-brand-bg-page/60, from-brand-primary/5)
+ *   - as variantes de estado (hover:, focus:, selection:)
+ *
+ * O ThemeProvider sobrescreve essas mesmas variáveis em runtime via
+ * document.documentElement.style.setProperty('--color-brand-*', valor).
+ * O Tailwind grava as variáveis no :root, então a sobrescrita é aplicada
+ * em cascata a todas as classes.
+ *
+ * Valores abaixo correspondem ao tema padrão (Rosa Solidário).
+ */
+
+@theme {
+  /* Fontes */
+  --font-sans: "Inter", ui-sans-serif, system-ui, sans-serif;
+  --font-display: "Space Grotesk", sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+
+  /* Identidade primária */
+  --color-brand-primary: #1D2E60;
+  --color-brand-primary-hover: #15224A;
+  --color-brand-primary-light: #EEF1F7;
+
+  /* Identidade de destaque */
+  --color-brand-accent: #EA4A7A;
+  --color-brand-accent-hover: #D0305F;
+  --color-brand-accent-light: #FDF8F9;
+  --color-brand-accent-border: #FBCFE8;
+  --color-brand-accent-strong: #D63E6D;
+  --color-brand-accent-strong-hover: #B83058;
+
+  /* Superfícies */
+  --color-brand-bg-page: #FDF8F9;
+  --color-brand-bg-card: #FFFFFF;
+
+  /* Texto */
+  --color-brand-text-primary: #0F172A;
+  --color-brand-text-secondary: #475569;
+  --color-brand-text-accent: #D63E6D;
+
+  /* Bordas */
+  --color-brand-border: #E2E8F0;
+
+  /* Texto sobre destaque */
+  --color-brand-on-accent: #FFFFFF;
+}
+
+body {
+  background-color: var(--color-brand-bg-page);
+  color: var(--color-brand-text-primary);
+  transition: background-color 0.2s ease, color 0.2s ease;
+}
+
+/* Custom scrollbar */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(100, 116, 139, 0.2);
+  border-radius: 4px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(100, 116, 139, 0.4);
+}
+
+/* Print layout */
+@media print {
+  header, footer, button, select, input, textarea, form, .pointer-none {
+    display: none !important;
+  }
+  body {
+    background: white !important;
+    color: black !important;
+  }
+}

@@ -1,0 +1,8 @@
+{
+  "name": "RFCC",
+  "description": "Aplicação de apoio aos serviços e atendimento da Rede Feminina de Combate ao Câncer de Tubarão/SC, desenvolvida em parceria com o IFSC.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

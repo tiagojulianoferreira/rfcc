@@ -1,0 +1,1260 @@
+// src/components/modals/DossiePacienteModal.tsx
+
+/**
+ * @license
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
+import { 
+  X, User, Activity, Calendar, Save, AlertTriangle, 
+  Clock, Stethoscope, CheckCircle2, AlertCircle, FileText,
+  ChevronLeft, ChevronRight
+} from 'lucide-react';
+import { motion, AnimatePresence } from 'framer-motion';
+
+// --- IMPORTS DE MÓDULOS E SERVIÇOS ---
+import { apiService, BackendAgendamento, BackendAvailableSlot } from './api';
+import { UserRegistration, RFCCUser, Appointment } from '../types';
+import { maskCEP, maskPhone, formatToDateInput } from '../utils/masks';
+import { cleanId, normalizeTab } from '../utils/mappers';
+
+import { DynamicFormRenderer, CampoSchema } from '../components/DynamicFormRenderer';
+import { PatientCadastralForm, CadastralFormData } from '../components/PatientCadastralForm';
+import { RescheduleModal } from '../components/features/RescheduleModal';
+
+interface ProcedimentoItem {
+  id: number;
+  nome: string;
+  categoria: string;
+}
+
+interface TemplateProntuarioItem {
+  id: number;
+  titulo: string;
+  categoria: string;
+  descricao?: string;
+  campos_schema: CampoSchema[];
+}
+
+interface HistoricoItem {
+  id: number;
+  data_registro: string;
+  descricao_clinica: string;
+  dados_dinamicos?: Record<string, any>;
+  profissional_nome: string;
+  procedimentos: ProcedimentoItem[];
+}
+
+interface PreventivoItem {
+  id: number;
+  data_registro: string;
+  epitelio_representado?: string;
+  microbiologia?: string;
+  resultado?: string;
+  conduta?: string;
+  profissional_nome: string;
+}
+
+type DossierTab = 'atendimento' | 'laudos' | 'cadastral' | 'agendamentos';
+
+interface DossiePacienteModalProps {
+  isOpen: boolean;
+  onClose: () => void;
+  paciente: UserRegistration | null;
+  currentUser: RFCCUser;
+  agendamentoId?: number | null;
+  initialTab?: DossierTab;
+  onSuccessRefresh?: () => void;
+}
+
+// ---------------------------------------------------------------------------
+// TEMPLATES PADRÃO SINCRONIZADOS COM seed_templates.py DO BACKEND
+// ---------------------------------------------------------------------------
+const DEFAULT_TEMPLATES: TemplateProntuarioItem[] = [
+  {
+    id: 1,
+    titulo: "Exame Citopatológico (Papanicolau)",
+    categoria: "Preventivo",
+    descricao: "Formulário padrão para anamnese e registro de coleta do colo do útero.",
+    campos_schema: [
+      {
+        id: "dum",
+        label: "Data da Última Menstruação (DUM)",
+        tipo: "date",
+        obrigatorio: true
+      },
+      {
+        id: "uso_anticoncepcional",
+        label: "Uso de Contraceptivos?",
+        tipo: "select",
+        opcoes: ["Não utiliza", "Oral (Pílula)", "Injetável", "DIU", "Laqueadura/Histerectomia"],
+        obrigatorio: false
+      },
+      {
+        id: "queixas_sintomas",
+        label: "Sintomas / Queixas Atuais",
+        tipo: "multiselect",
+        opcoes: ["Assintomática", "Corrimento", "Prurido", "Sangramento pós-coito", "Dor pélvica"],
+        obrigatorio: false
+      },
+      {
+        id: "epitelio_representado",
+        label: "Epitélio Representado na Amostra",
+        tipo: "select",
+        opcoes: ["Escamoso", "Glandular", "Metaplásico", "Escamoso e Glandular"],
+        obrigatorio: true
+      },
+      {
+        id: "resultado_citopatologico",
+        label: "Resultado Citopatológico",
+        tipo: "select",
+        opcoes: [
+          "Dentro dos limites da normalidade",
+          "Alterações celulares benignas (Reativo / Inflamatório)",
+          "Atipias de significado indeterminado (ASC-US / ASC-H)",
+          "Lesão intraepitelial de baixo grau (LSIL)",
+          "Lesão intraepitelial de alto grau (HSIL)"
+        ],
+        obrigatorio: true
+      },
+      {
+        id: "conduta_sugerida",
+        label: "Conduta / Recomendação",
+        tipo: "select",
+        opcoes: [
+          "Repetir exame em 3 anos (Rotina)",
+          "Repetir exame em 1 ano",
+          "Repetir exame em 6 meses",
+          "Encaminhar para Colposcopia / Biópsia"
+        ],
+        obrigatorio: true
+      }
+    ]
+  },
+  {
+    id: 2,
+    titulo: "Exame Clínico das Mamas (Mastologia)",
+    categoria: "Mastologia",
+    descricao: "Anamnese e registro de palpação das mamas e axilas.",
+    campos_schema: [
+      {
+        id: "historico_cancer_mama_familia",
+        label: "Histórico Familiar de Câncer de Mama/Ovário?",
+        tipo: "radio",
+        opcoes: ["Sim (Parentes de 1º grau)", "Sim (Outros parentes)", "Não"],
+        obrigatorio: true
+      },
+      {
+        id: "palpacao_mama_direita",
+        label: "Mama Direita",
+        tipo: "select",
+        opcoes: ["Sem alterações", "Nódulo palpável", "Espessamento", "Descarga papilar / Esvaziamento"],
+        obrigatorio: true
+      },
+      {
+        id: "palpacao_mama_esquerda",
+        label: "Mama Esquerda",
+        tipo: "select",
+        opcoes: ["Sem alterações", "Nódulo palpável", "Espessamento", "Descarga papilar / Esvaziamento"],
+        obrigatorio: true
+      },
+      {
+        id: "solicitacao_imagem",
+        label: "Exames de Imagem Solicitados/Encaminhados",
+        tipo: "multiselect",
+        opcoes: ["Mamografia (Rastreamento)", "Mamografia (Diagnóstica)", "Ultrassonografia de Mamas", "Nenhum"],
+        obrigatorio: false
+      }
+    ]
+  },
+  {
+    id: 3,
+    titulo: "Triagem e Acolhimento Geral",
+    categoria: "Triagem",
+    descricao: "Ficha básica para primeiro atendimento e aferição de sinais vitais.",
+    campos_schema: [
+      {
+        id: "pressao_arterial",
+        label: "Pressão Arterial (PA)",
+        tipo: "text",
+        obrigatorio: false
+      },
+      {
+        id: "peso_kg",
+        label: "Peso (kg)",
+        tipo: "text",
+        obrigatorio: false
+      },
+      {
+        id: "motivo_consulta",
+        label: "Motivo da Procura pelo Serviço",
+        tipo: "select",
+        opcoes: ["Exame de Rotina", "Sintomas / Dor", "Retorno de Exames", "Encaminhamento Médico"],
+        obrigatorio: true
+      }
+    ]
+  }
+];
+
+// Status labels e cores para agendamentos
+const STATUS_LABELS: Record<string, string> = {
+  confirmado: 'Confirmado',
+  em_atendimento: 'Em Atendimento',
+  realizado: 'Realizado',
+  faltou: 'Faltou',
+  cancelado: 'Cancelado'
+};
+
+const STATUS_COLORS: Record<string, string> = {
+  confirmado: 'bg-blue-100 text-blue-700 border-blue-200',
+  em_atendimento: 'bg-yellow-100 text-yellow-700 border-yellow-200',
+  realizado: 'bg-green-100 text-green-700 border-green-200',
+  faltou: 'bg-red-100 text-red-700 border-red-200',
+  cancelado: 'bg-gray-100 text-gray-700 border-gray-200'
+};
+
+export const DossiePacienteModal: React.FC<DossiePacienteModalProps> = ({
+  isOpen,
+  onClose,
+  paciente,
+  currentUser,
+  agendamentoId = null,
+  initialTab = 'atendimento',
+  onSuccessRefresh
+}) => {
+  // ---------------------------------------------------------------------------
+  // 1. HOOKS E ESTADOS
+  // ---------------------------------------------------------------------------
+  const isClinico = currentUser.role === 'coordinator' || currentUser.role === 'nurse';
+  const pacienteIdClean = useMemo(() => cleanId(paciente?.id), [paciente?.id]);
+
+  const [activeTab, setActiveTab] = useState<DossierTab>(
+    isClinico ? normalizeTab(initialTab) : 'cadastral'
+  );
+  const modalRef = useRef<HTMLDivElement>(null);
+  const closeButtonRef = useRef<HTMLButtonElement>(null);
+  const previousFocusedElement = useRef<HTMLElement | null>(null);
+
+  const [toast, setToast] = useState<{ message: string; type: 'success' | 'error' } | null>(null);
+
+  // Estado para o modal de remarcação
+  const [rescheduleAppointment, setRescheduleAppointment] = useState<Appointment | null>(null);
+
+  const showToast = useCallback((message: string, type: 'success' | 'error' = 'success') => {
+    setToast({ message, type });
+    setTimeout(() => setToast(null), 3500);
+  }, []);
+
+  // Fechamento via Tecla ESC
+  useEffect(() => {
+    if (!isOpen) return;
+
+    previousFocusedElement.current = document.activeElement as HTMLElement | null;
+    closeButtonRef.current?.focus();
+
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      window.removeEventListener('keydown', handleKeyDown);
+      previousFocusedElement.current?.focus();
+      previousFocusedElement.current = null;
+    };
+  }, [isOpen, onClose]);
+
+  // Estados Clínicos
+  const [historicoProntuario, setHistoricoProntuario] = useState<HistoricoItem[]>([]);
+  const [procedimentosDisponiveis, setProcedimentosDisponiveis] = useState<ProcedimentoItem[]>([]);
+  const [procedimentosSelecionados, setProcedimentosSelecionados] = useState<number[]>([]);
+  const [descricaoClinica, setDescricaoClinica] = useState('');
+  const [dataNascimentoForm, setDataNascimentoForm] = useState('');
+  const [isLoadingProntuario, setIsLoadingProntuario] = useState(false);
+  const [isSubmittingProntuario, setIsSubmittingProntuario] = useState(false);
+
+  // Estados dos Templates Dinâmicos
+  const [templates, setTemplates] = useState<TemplateProntuarioItem[]>(DEFAULT_TEMPLATES);
+  const [selectedTemplateId, setSelectedTemplateId] = useState<number | null>(1);
+  const [dadosDinamicos, setDadosDinamicos] = useState<Record<string, any>>({});
+  const [procedimentosCarregados, setProcedimentosCarregados] = useState(false);
+
+  // Estados de Exames e Agendamentos
+  const [historicoPreventivos, setHistoricoPreventivos] = useState<PreventivoItem[]>([]);
+  const [isLoadingPreventivos, setIsLoadingPreventivos] = useState(false);
+  const [agendamentosPaciente, setAgendamentosPaciente] = useState<BackendAgendamento[]>([]);
+
+  // Estados Cadastrais
+  // ===== CORREÇÃO: Adicionar sexo e raca_cor ao estado inicial =====
+  const [cadastralData, setCadastralData] = useState<CadastralFormData>({
+    nome: '',
+    cpf: '',
+    telefone: '',
+    cns: '',
+    rua: '',
+    numero: '',
+    bairro: '',
+    cidade: 'Tubarão',
+    estado: 'SC',
+    cep: '',
+    dataNascimento: '',
+    sexo: 'Feminino',  // ← NOVO
+    raca_cor: 'Não Declarada'  // ← NOVO
+  });
+  const [isSubmittingCadastral, setIsSubmittingCadastral] = useState(false);
+
+  // =========================================================================
+  // NOVOS CAMPOS - DEMANDA SUS/PRESTAÇÃO DE CONTAS
+  // =========================================================================
+  const [dataAtendimento, setDataAtendimento] = useState<string>(
+    new Date().toISOString().split('T')[0]
+  );
+  const [pacienteOncologico, setPacienteOncologico] = useState<boolean>(false);
+
+  const currentTemplate = useMemo(() => {
+    return templates.find(t => t.id === selectedTemplateId) || templates[0] || null;
+  }, [templates, selectedTemplateId]);
+
+  const handleDynamicFieldChange = (fieldId: string, value: any) => {
+    setDadosDinamicos(prev => ({ ...prev, [fieldId]: value }));
+  };
+
+  // --- SINCRONIZAÇÃO INICIAL DO PACIENTE ---
+  useEffect(() => {
+    if (isOpen && paciente) {
+      const birthDateFormatted = formatToDateInput(paciente.birthDate || (paciente as any).data_nascimento);
+      setDataNascimentoForm(birthDateFormatted);
+      
+      // ===== CORREÇÃO: Adicionar sexo e raca_cor =====
+      setCadastralData({
+        nome: paciente.name || '',
+        cpf: paciente.cpf || '',
+        telefone: maskPhone(paciente.phone || ''),
+        cns: paciente.cns || '',
+        rua: paciente.address?.split(',')[0] || '',
+        numero: paciente.number || '',
+        bairro: paciente.neighborhood || '',
+        cidade: paciente.city || 'Tubarão',
+        estado: paciente.state || 'SC',
+        cep: maskCEP(paciente.cep || ''),
+        dataNascimento: birthDateFormatted,
+        sexo: (paciente as any).sexo || (paciente as any).gender || 'Feminino',  // ← NOVO
+        raca_cor: (paciente as any).raca_cor || (paciente as any).raceColor || 'Não Declarada'  // ← NOVO
+      });
+      setActiveTab(isClinico ? normalizeTab(initialTab) : 'cadastral');
+
+      // ===== INICIALIZAR NOVOS CAMPOS =====
+      setDataAtendimento(new Date().toISOString().split('T')[0]);
+      setPacienteOncologico(false);
+
+      if (agendamentoId && apiService.getAtendimentoPorAgendamento) {
+        apiService.getAtendimentoPorAgendamento(agendamentoId)
+          .then(atendimentoExistente => {
+            if (atendimentoExistente) {
+              setDescricaoClinica(atendimentoExistente.descricao_clinica || '');
+              setProcedimentosSelecionados(atendimentoExistente.procedimentos_ids || []);
+              setDadosDinamicos(atendimentoExistente.dados_dinamicos || {});
+              if (atendimentoExistente.template_id) {
+                setSelectedTemplateId(atendimentoExistente.template_id);
+              }
+              if (atendimentoExistente.data_atendimento) {
+                setDataAtendimento(atendimentoExistente.data_atendimento);
+              }
+              if (atendimentoExistente.paciente_oncologico !== undefined) {
+                setPacienteOncologico(atendimentoExistente.paciente_oncologico);
+              }
+            } else {
+              setDescricaoClinica('');
+              setProcedimentosSelecionados([]);
+              setDadosDinamicos({});
+            }
+          })
+          .catch(() => {
+            setDescricaoClinica('');
+            setProcedimentosSelecionados([]);
+            setDadosDinamicos({});
+          });
+      } else {
+        setDescricaoClinica('');
+        setProcedimentosSelecionados([]);
+        setDadosDinamicos({});
+      }
+    }
+  }, [isOpen, paciente, isClinico, initialTab, agendamentoId]);
+
+  // --- CARREGAMENTO DE PROCEDIMENTOS E TEMPLATES DO BACKEND ---
+  useEffect(() => {
+    if (isOpen && isClinico && !procedimentosCarregados) {
+      Promise.all([
+        apiService.fetchProcedimentos?.().catch(err => {
+          console.error("Erro ao carregar procedimentos:", err);
+          return [];
+        }),
+        apiService.fetchTemplates?.().catch(err => {
+          console.error("Erro ao carregar templates:", err);
+          return [];
+        })
+      ]).then(([procs, tList]) => {
+        if (procs && procs.length > 0) setProcedimentosDisponiveis(procs);
+        if (tList && tList.length > 0) {
+          setTemplates(tList);
+          setSelectedTemplateId(prev => prev ?? tList[0].id);
+        }
+      }).finally(() => {
+        setProcedimentosCarregados(true);
+      });
+    }
+  }, [isOpen, isClinico, procedimentosCarregados]);
+
+  // --- CARREGAMENTO DE HISTÓRICO CLINICO E LAUDOS PREVENTIVOS ---
+  useEffect(() => {
+    if (!isOpen || !pacienteIdClean) return;
+
+    if (activeTab === 'atendimento' && isClinico) {
+      setIsLoadingProntuario(true);
+
+      Promise.all([
+        apiService.getProntuarioHistory(pacienteIdClean),
+        apiService.fetchAgendamentosByPaciente?.(String(paciente?.id))
+      ])
+        .then(([dataProntuario, dataAgendamentos]) => {
+          setHistoricoProntuario((dataProntuario?.historico_clinico as HistoricoItem[]) || []);
+          if (dataAgendamentos) setAgendamentosPaciente(dataAgendamentos as any);
+        })
+        .catch(err => console.error("Erro ao carregar linha do tempo:", err))
+        .finally(() => setIsLoadingProntuario(false));
+    }
+
+    if (activeTab === 'laudos' && isClinico) {
+      setIsLoadingPreventivos(true);
+      apiService.fetchHistoricoPreventivos?.(pacienteIdClean)
+        .then(data => setHistoricoPreventivos(data || []))
+        .catch(err => console.error("Erro ao carregar preventivos:", err))
+        .finally(() => setIsLoadingPreventivos(false));
+    }
+
+    // Carregar agendamentos para a aba de agendamentos
+    if (activeTab === 'agendamentos' && isClinico && pacienteIdClean) {
+      apiService.fetchAgendamentosByPaciente?.(pacienteIdClean)
+        .then(data => {
+          if (data) setAgendamentosPaciente(data as any);
+        })
+        .catch(err => console.error("Erro ao carregar agendamentos:", err));
+    }
+  }, [activeTab, isOpen, pacienteIdClean, isClinico, paciente]);
+
+  // --- LINHA DO TEMPO UNIFICADA ---
+  const linhaDoTempoUnificada = useMemo(() => {
+    const eventos: Array<{
+      id: string;
+      tipo: 'prontuario' | 'agendamento';
+      dataSort: Date;
+      dataStr: string;
+      titulo: string;
+      subtitulo?: string;
+      dados?: any;
+    }> = [];
+
+    historicoProntuario.forEach(item => {
+      eventos.push({
+        id: `pront-${item.id}`,
+        tipo: 'prontuario',
+        dataSort: new Date(item.data_registro),
+        dataStr: new Date(item.data_registro).toLocaleString('pt-BR'),
+        titulo: `Evolução Clínica — Resp: ${item.profissional_nome}`,
+        dados: item
+      });
+    });
+
+    agendamentosPaciente.forEach(ag => {
+      const dataHoraStr = `${ag.data}T${ag.horario}:00`;
+      eventos.push({
+        id: `ag-${ag.id}`,
+        tipo: 'agendamento',
+        dataSort: new Date(dataHoraStr),
+        dataStr: `${ag.data.split('-').reverse().join('/')} às ${ag.horario}`,
+        titulo: `Consulta: ${ag.especialidade?.nome || 'Atendimento Generalista'}`,
+        subtitulo: `Status: ${ag.status.toUpperCase()}`,
+        dados: ag
+      });
+    });
+
+    return eventos.sort((a, b) => b.dataSort.getTime() - a.dataSort.getTime());
+  }, [historicoProntuario, agendamentosPaciente]);
+
+  const handleTemplateSelect = (templateId: number) => {
+    setSelectedTemplateId(templateId);
+    setDadosDinamicos({});
+  };
+
+  const toggleProcedimento = (id: number) => {
+    setProcedimentosSelecionados(prev => 
+      prev.includes(id) ? prev.filter(pId => pId !== id) : [...prev, id]
+    );
+  };
+
+  // --- FUNÇÕES PARA ABA DE AGENDAMENTOS ---
+  const handleOpenRescheduleModal = (agendamento: BackendAgendamento) => {
+    const appointment: Appointment = {
+      id: agendamento.id,
+      name: paciente?.name || '',
+      cpf: paciente?.cpf || '',
+      phone: paciente?.phone || '',
+      scheduledDate: agendamento.data,
+      scheduledTime: agendamento.horario,
+      status: agendamento.status as any,
+      specialty: agendamento.especialidade?.nome,
+      profissionalId: agendamento.profissional_id,
+      profissionalNome: agendamento.profissional_id ? `ID: ${agendamento.profissional_id}` : undefined,
+      isPartial: paciente?.isPartial || false,
+    };
+    setRescheduleAppointment(appointment);
+  };
+
+  const handleCloseRescheduleModal = () => {
+    setRescheduleAppointment(null);
+  };
+
+  const handleRescheduleSuccess = () => {
+    if (pacienteIdClean) {
+      apiService.fetchAgendamentosByPaciente?.(pacienteIdClean)
+        .then(data => {
+          if (data) setAgendamentosPaciente(data as any);
+        })
+        .catch(err => console.error("Erro ao recarregar agendamentos:", err));
+    }
+    if (onSuccessRefresh) onSuccessRefresh();
+    showToast('Agendamento remarcado com sucesso!', 'success');
+  };
+
+  const handleVerAtendimento = (ag: BackendAgendamento) => {
+    setActiveTab('atendimento');
+  };
+
+  // --- FUNÇÕES DE SALVAMENTO ---
+  const handleSalvarProntuario = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!paciente) return;
+
+    const temDescricao = descricaoClinica.trim().length > 0;
+    const temProcedimentos = procedimentosSelecionados.length > 0;
+    const temDadosDinamicos = Object.keys(dadosDinamicos).some(key => {
+      const val = dadosDinamicos[key];
+      return Array.isArray(val) ? val.length > 0 : String(val).trim().length > 0;
+    });
+
+    if (!temDescricao && !temProcedimentos && !temDadosDinamicos) {
+      showToast("Preencha o formulário, escreva a evolução OU selecione um procedimento.", "error");
+      return;
+    }
+
+    if (paciente.isPartial && !dataNascimentoForm) {
+      showToast("Por favor, informe a Data de Nascimento para concluir o cadastro.", "error");
+      return;
+    }
+
+    setIsSubmittingProntuario(true);
+
+    try {
+      const payload = {
+        descricao_clinica: descricaoClinica,
+        procedimentos_ids: procedimentosSelecionados,
+        dados_dinamicos: dadosDinamicos,
+        agendamento_id: agendamentoId,
+        template_id: selectedTemplateId,
+        data_atendimento: dataAtendimento,
+        paciente_oncologico: pacienteOncologico,
+        ...(paciente.isPartial ? { 
+          data_nascimento: dataNascimentoForm,
+          telefone: cadastralData.telefone.replace(/\D/g, '')
+        } : {})
+      };
+
+      const res = await apiService.saveProntuarioAndCompleteRegistration(pacienteIdClean, payload);
+
+      if (res && res.success !== false) {
+        showToast(res.msg || "Atendimento e evolução gravados com sucesso!", "success");
+        setDescricaoClinica('');
+        setProcedimentosSelecionados([]);
+        setDadosDinamicos({});
+        
+        const dataHist = await apiService.getProntuarioHistory(pacienteIdClean);
+        if (dataHist) setHistoricoProntuario((dataHist.historico_clinico as HistoricoItem[]) || []);
+
+        if (onSuccessRefresh) onSuccessRefresh();
+      } else {
+        showToast(res?.error || res?.msg || "Erro ao salvar atendimento.", "error");
+      }
+    } catch (err) {
+      showToast("Falha na comunicação com o servidor.", "error");
+    } finally {
+      setIsSubmittingProntuario(false);
+    }
+  };
+
+  const handleSalvarCadastral = async () => {
+    if (!paciente) return;
+
+    setIsSubmittingCadastral(true);
+
+    try {
+      const payload = {
+        nome: cadastralData.nome,
+        cpf: cadastralData.cpf,
+        telefone: cadastralData.telefone.replace(/\D/g, ''),
+        cns: cadastralData.cns,
+        rua: cadastralData.rua,
+        numero: cadastralData.numero,
+        bairro: cadastralData.bairro,
+        cidade: cadastralData.cidade,
+        estado: cadastralData.estado,
+        cep: cadastralData.cep.replace(/\D/g, ''),
+        data_nascimento: cadastralData.dataNascimento || dataNascimentoForm || null,
+        cadastro_parcial: false,
+        sexo: cadastralData.sexo || 'Feminino',
+        raca_cor: cadastralData.raca_cor || 'Não Declarada'
+      };
+
+      const res = await apiService.updatePatient(String(paciente.id), payload);
+      if (res.success) {
+        showToast("Ficha cadastral atualizada com sucesso!", "success");
+        if (onSuccessRefresh) onSuccessRefresh();
+      } else {
+        showToast(res.error || "Erro ao atualizar dados.", "error");
+      }
+    } catch (err) {
+      showToast("Erro na atualização cadastral.", "error");
+    } finally {
+      setIsSubmittingCadastral(false);
+    }
+  };
+
+  // Helper para formatar chaves do formulário dinâmico no histórico
+  const formatKeyName = (key: string) => {
+    return key
+      .replace(/_/g, ' ')
+      .replace(/\b\w/g, l => l.toUpperCase());
+  };
+
+  // Helper para formatar data
+  const formatDisplayDate = (dateString: string) => {
+    const date = new Date(dateString);
+    return date.toLocaleDateString('pt-BR', {
+      day: '2-digit',
+      month: 'long',
+      year: 'numeric'
+    });
+  };
+
+  // ---------------------------------------------------------------------------
+  // 2. RENDERIZAÇÃO
+  // ---------------------------------------------------------------------------
+  if (!isOpen || !paciente) return null;
+
+  return (
+    <>
+      <div
+        className="fixed inset-0 z-50 flex items-center justify-center p-3 md:p-6 bg-slate-900/60 backdrop-blur-xs font-sans"
+        role="presentation"
+        onMouseDown={(event) => {
+          if (event.target === event.currentTarget) onClose();
+        }}
+      >
+        <motion.div
+          ref={modalRef}
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="dossie-paciente-title"
+          tabIndex={-1}
+          initial={{ opacity: 0, scale: 0.98 }} 
+          animate={{ opacity: 1, scale: 1 }} 
+          exit={{ opacity: 0, scale: 0.98 }} 
+          className="bg-slate-100 w-full max-w-6xl rounded-2xl shadow-2xl border border-slate-300 flex flex-col overflow-hidden max-h-[90vh]"
+        >
+          
+          {/* NOTIFICAÇÃO TOAST */}
+          <AnimatePresence>
+            {toast && (
+              <motion.div
+                initial={{ height: 0, opacity: 0 }}
+                animate={{ height: 'auto', opacity: 1 }}
+                exit={{ height: 0, opacity: 0 }}
+                className={`p-3 text-sm font-bold text-center flex items-center justify-center gap-2 ${
+                  toast.type === 'success' ? 'bg-emerald-600 text-white' : 'bg-red-600 text-white'
+                }`}
+              >
+                {toast.type === 'success' ? <CheckCircle2 className="w-5 h-5" /> : <AlertCircle className="w-5 h-5" />}
+                <span>{toast.message}</span>
+              </motion.div>
+            )}
+          </AnimatePresence>
+
+          {/* HEADER DA PACIENTE */}
+          <div className="bg-[#1D2E60] text-white p-5 md:p-6 flex justify-between items-center shrink-0 shadow-sm">
+            <div className="space-y-1">
+              <div className="flex items-center gap-2 flex-wrap">
+                <span className="text-xs font-extrabold uppercase tracking-wider bg-[#EA4A7A] text-white px-3 py-1 rounded-md">
+                  Dossiê Único da Paciente
+                </span>
+                {paciente.isPartial && (
+                  <span className="text-xs font-bold bg-amber-400 text-amber-950 px-3 py-1 rounded-md flex items-center gap-1">
+                    <AlertTriangle className="w-4 h-4" /> Primeira Consulta (Cadastro Parcial)
+                  </span>
+                )}
+              </div>
+              <h2 id="dossie-paciente-title" className="text-2xl font-black tracking-tight text-white">{paciente.name}</h2>
+              <div className="flex items-center gap-4 text-xs md:text-sm text-slate-300 font-mono">
+                <span><strong>CPF:</strong> {paciente.cpf}</span>
+                <span>•</span>
+                <span><strong>Fone:</strong> {cadastralData.telefone || 'Não informado'}</span>
+              </div>
+            </div>
+            <button
+              ref={closeButtonRef}
+              type="button"
+              onClick={onClose}
+              className="p-2 rounded-xl text-slate-300 hover:text-white hover:bg-white/10 transition cursor-pointer"
+              title="Fechar modal (Esc)"
+              aria-label="Fechar dossiê da paciente"
+            >
+              <X className="w-6 h-6" aria-hidden="true" />
+            </button>
+          </div>
+
+          {/* NAVEGAÇÃO DE ABAS */}
+          <div className="flex border-b border-slate-200 bg-white px-6 overflow-x-auto shrink-0 gap-2" role="tablist" aria-label="Seções do dossiê da paciente">
+            {isClinico && (
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeTab === 'atendimento'}
+                onClick={() => setActiveTab('atendimento')}
+                className={`px-6 py-4 text-sm font-bold flex items-center gap-2 border-b-2 transition cursor-pointer whitespace-nowrap ${
+                  activeTab === 'atendimento' 
+                    ? 'border-[#EA4A7A] text-[#EA4A7A] bg-pink-50/50' 
+                    : 'border-transparent text-slate-600 hover:text-slate-900 hover:bg-slate-50'
+                }`}
+              >
+                <Stethoscope className="w-4 h-4" /> Atendimento & Evolução
+              </button>
+            )}
+
+            {isClinico && (
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeTab === 'laudos'}
+                onClick={() => setActiveTab('laudos')}
+                className={`px-6 py-4 text-sm font-bold flex items-center gap-2 border-b-2 transition cursor-pointer whitespace-nowrap ${
+                  activeTab === 'laudos' 
+                    ? 'border-[#EA4A7A] text-[#EA4A7A] bg-pink-50/50' 
+                    : 'border-transparent text-slate-600 hover:text-slate-900 hover:bg-slate-50'
+                }`}
+              >
+                <Activity className="w-4 h-4" /> Laudos & Preventivos
+              </button>
+            )}
+
+            {isClinico && (
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeTab === 'agendamentos'}
+                onClick={() => setActiveTab('agendamentos')}
+                className={`px-6 py-4 text-sm font-bold flex items-center gap-2 border-b-2 transition cursor-pointer whitespace-nowrap ${
+                  activeTab === 'agendamentos' 
+                    ? 'border-[#EA4A7A] text-[#EA4A7A] bg-pink-50/50' 
+                    : 'border-transparent text-slate-600 hover:text-slate-900 hover:bg-slate-50'
+                }`}
+              >
+                <Calendar className="w-4 h-4" /> Agendamentos
+              </button>
+            )}
+
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'cadastral'}
+              onClick={() => setActiveTab('cadastral')}
+              className={`px-6 py-4 text-sm font-bold flex items-center gap-2 border-b-2 transition cursor-pointer whitespace-nowrap ${
+                activeTab === 'cadastral' 
+                  ? 'border-[#EA4A7A] text-[#EA4A7A] bg-pink-50/50' 
+                  : 'border-transparent text-slate-600 hover:text-slate-900 hover:bg-slate-50'
+              }`}
+            >
+              <User className="w-4 h-4" /> Ficha Rápida & Contato
+            </button>
+          </div>
+
+          {/* CONTEÚDO PRINCIPAL */}
+          <div className="p-6 md:p-8 overflow-y-auto flex-1 text-left bg-slate-100">
+            
+            {/* ABA 1: ATENDIMENTO & EVOLUÇÃO */}
+            {activeTab === 'atendimento' && isClinico && (
+              <div className="space-y-8">
+                
+                <form onSubmit={handleSalvarProntuario} className="bg-white border border-slate-200 rounded-2xl p-6 shadow-xs space-y-6">
+                  
+                  {/* SELETOR DE TEMPLATE DE FORMULÁRIO DINÂMICO */}
+                  <div className="space-y-4 bg-slate-50/70 p-5 rounded-2xl border border-slate-200">
+                    <div>
+                      <label className="text-xs font-black text-slate-700 uppercase tracking-wider block mb-2 flex items-center gap-1.5">
+                        <FileText className="w-4 h-4 text-[#EA4A7A]" /> MODELO DE FORMULÁRIO CLÍNICO / TIPO DE EXAME:
+                      </label>
+                      <select
+                        value={selectedTemplateId || ''}
+                        onChange={(e) => handleTemplateSelect(Number(e.target.value))}
+                        className="w-full bg-white p-3.5 text-sm font-bold text-slate-800 rounded-xl border border-slate-300 focus:border-[#EA4A7A] focus:ring-2 focus:ring-pink-500/20 outline-none transition shadow-2xs"
+                      >
+                        {templates.map(t => (
+                          <option key={t.id} value={t.id}>
+                            {t.titulo} ({t.categoria})
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    {/* CAMPOS DINÂMICOS */}
+                    {currentTemplate && (
+                      <div className="pt-2 bg-white p-5 rounded-xl border border-slate-200 shadow-2xs">
+                        {currentTemplate.descricao && (
+                          <p className="text-xs text-slate-500 italic mb-4">{currentTemplate.descricao}</p>
+                        )}
+                        <DynamicFormRenderer 
+                          schema={currentTemplate.campos_schema}
+                          values={dadosDinamicos}
+                          onChange={handleDynamicFieldChange}
+                        />
+                      </div>
+                    )}
+                  </div>
+
+                  {/* ALERTA DE CADASTRO PARCIAL */}
+                  {paciente.isPartial && (
+                    <div className="bg-amber-50 border border-amber-200 rounded-xl p-4 space-y-3">
+                      <p className="text-xs font-bold text-amber-900 flex items-center gap-2">
+                        <AlertTriangle className="w-4 h-4 text-amber-600" />
+                        Primeira Consulta: Conclusão Cadastral Necessária
+                      </p>
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                        <div>
+                          <label className="text-xs font-semibold text-slate-700 block mb-1">
+                            Data de Nascimento da Paciente <span className="text-red-500">*</span>
+                          </label>
+                          <input
+                            type="date"
+                            required
+                            value={dataNascimentoForm}
+                            onChange={(e) => setDataNascimentoForm(e.target.value)}
+                            className="w-full bg-white p-3 text-sm rounded-xl border border-slate-300 focus:border-[#EA4A7A] outline-none"
+                          />
+                        </div>
+                        <div>
+                          <label className="text-xs font-semibold text-slate-700 block mb-1">
+                            Telefone / WhatsApp
+                          </label>
+                          <input
+                            type="text"
+                            value={cadastralData.telefone}
+                            onChange={(e) => setCadastralData({ ...cadastralData, telefone: maskPhone(e.target.value) })}
+                            className="w-full bg-white p-3 text-sm rounded-xl border border-slate-300 focus:border-[#EA4A7A] outline-none"
+                          />
+                        </div>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* PROCEDIMENTOS EXECUTADOS HOJE */}
+                  <div className="space-y-2">
+                    <label className="text-xs font-black text-slate-700 uppercase tracking-wider block">
+                      PROCEDIMENTOS / EXAMES EXECUTADOS HOJE:
+                    </label>
+                    {procedimentosDisponiveis.length > 0 ? (
+                      <div className="flex flex-wrap gap-2.5">
+                        {procedimentosDisponiveis.map(proc => {
+                          const active = procedimentosSelecionados.includes(proc.id);
+                          return (
+                            <button
+                              type="button"
+                              key={proc.id}
+                              onClick={() => toggleProcedimento(proc.id)}
+                              className={`text-xs font-bold px-4 py-2.5 rounded-xl border transition-all cursor-pointer flex items-center gap-1.5 ${
+                                active
+                                  ? 'bg-[#1D2E60] text-white border-[#1D2E60] shadow-xs scale-[1.02]'
+                                  : 'bg-white text-slate-700 border-slate-300 hover:border-pink-400 hover:bg-pink-50/30'
+                              }`}
+                            >
+                              <span>{active ? '✓' : '+'}</span>
+                              <span>{proc.nome}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    ) : (
+                      <div className="text-xs text-slate-400 italic">
+                        Nenhum procedimento adicional cadastrado no banco.
+                      </div>
+                    )}
+                  </div>
+
+                  {/* ===== NOVOS CAMPOS: Data de Atendimento e Paciente Oncológico ===== */}
+                  <div className="grid grid-cols-2 gap-4 mt-4 pt-4 border-t border-slate-200">
+                    <div>
+                      <label className="block text-sm font-semibold text-slate-700">
+                        <span className="flex items-center gap-1.5">
+                          <Calendar className="w-4 h-4 text-pink-500" />
+                          Data do Atendimento *
+                        </span>
+                      </label>
+                      <input
+                        type="date"
+                        required
+                        value={dataAtendimento}
+                        onChange={(e) => setDataAtendimento(e.target.value)}
+                        className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2.5 text-sm focus:border-[#1D2E60] focus:outline-none focus:ring-1 focus:ring-[#1D2E60]"
+                      />
+                      <p className="text-xs text-slate-400 mt-0.5">
+                        Data em que o atendimento foi realizado (campo obrigatório para SUS)
+                      </p>
+                    </div>
+                    <div className="flex items-center">
+                      <label className="flex items-center gap-3 text-sm font-semibold text-slate-700 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={pacienteOncologico}
+                          onChange={(e) => setPacienteOncologico(e.target.checked)}
+                          className="accent-[#EA4A7A] w-5 h-5 rounded"
+                        />
+                        <span>Paciente Oncológico</span>
+                        <span className="text-xs font-normal text-slate-400">
+                          (relacionado a tratamento oncológico)
+                        </span>
+                      </label>
+                    </div>
+                  </div>
+
+                  {/* EVOLUÇÃO CLÍNICA / OBSERVAÇÕES */}
+                  <div className="space-y-2">
+                    <label className="text-xs font-black text-slate-700 uppercase tracking-wider block">
+                      OBSERVAÇÕES / EVOLUÇÃO CLÍNICA ADICIONAL <span className="text-slate-400 font-semibold">(OPCIONAL)</span>
+                    </label>
+                    <textarea
+                      rows={4}
+                      value={descricaoClinica}
+                      onChange={(e) => setDescricaoClinica(e.target.value)}
+                      placeholder="Escreva observações médicas adicionais, orientações dadas ou condutas tomadas..."
+                      className="w-full bg-white p-4 text-sm rounded-xl border border-slate-300 focus:border-[#EA4A7A] outline-none leading-relaxed shadow-2xs"
+                    />
+                  </div>
+
+                  <div className="flex justify-end pt-2">
+                    <button
+                      type="submit"
+                      disabled={isSubmittingProntuario}
+                      className="px-6 py-3.5 bg-[#EA4A7A] hover:bg-[#d0305f] text-white text-sm font-bold uppercase rounded-xl cursor-pointer flex items-center gap-2 shadow-md hover:shadow-lg transition-all disabled:opacity-50"
+                    >
+                      <Save className="w-5 h-5" />
+                      {isSubmittingProntuario ? 'Gravando Atendimento...' : 'Finalizar e Gravar Atendimento'}
+                    </button>
+                  </div>
+                </form>
+
+                {/* LINHA DO TEMPO */}
+                <div className="space-y-4">
+                  <h4 className="text-xs font-black text-slate-500 uppercase tracking-wider flex items-center gap-2">
+                    <Clock className="w-4 h-4 text-[#1D2E60]" /> Linha do Tempo Unificada (Histórico Clínico & Consultas)
+                  </h4>
+
+                  {isLoadingProntuario ? (
+                    <div className="text-center py-8 text-sm text-slate-400 animate-pulse font-medium">Buscando histórico...</div>
+                  ) : linhaDoTempoUnificada.length === 0 ? (
+                    <div className="bg-white p-8 text-center text-sm text-slate-400 rounded-2xl italic border border-slate-200">
+                      Nenhum registro anterior encontrado para esta paciente.
+                    </div>
+                  ) : (
+                    <div className="space-y-4">
+                      {linhaDoTempoUnificada.map(evento => (
+                        <div 
+                          key={evento.id} 
+                          className={`p-5 rounded-2xl border shadow-2xs space-y-3 ${
+                            evento.tipo === 'prontuario' 
+                              ? 'bg-white border-slate-200' 
+                              : 'bg-slate-50 border-slate-200/80'
+                          }`}
+                        >
+                          <div className="flex justify-between items-center text-sm border-b border-slate-100 pb-3">
+                            <span className="font-bold text-[#1D2E60] flex items-center gap-2">
+                              {evento.tipo === 'prontuario' ? (
+                                <Stethoscope className="w-4 h-4 text-[#EA4A7A]" />
+                              ) : (
+                                <Calendar className="w-4 h-4 text-slate-500" />
+                              )}
+                              {evento.titulo}
+                            </span>
+                            <span className="text-xs font-mono text-slate-500 bg-white border px-2.5 py-1 rounded-md">
+                              {evento.dataStr}
+                            </span>
+                          </div>
+
+                          {evento.tipo === 'prontuario' && (
+                            <>
+                              {evento.dados.dados_dinamicos && Object.keys(evento.dados.dados_dinamicos).length > 0 && (
+                                <div className="bg-slate-50 p-4 rounded-xl border border-slate-200 text-sm space-y-2">
+                                  <span className="font-extrabold text-[#1D2E60] block uppercase text-xs tracking-wider">
+                                    📋 Respostas do Exame / Formulário
+                                  </span>
+                                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                                    {Object.entries(evento.dados.dados_dinamicos).map(([chave, valor]) => (
+                                      <div key={chave} className="bg-white p-3 rounded-lg border border-slate-200">
+                                        <strong className="text-slate-800 block text-xs uppercase font-bold mb-0.5">
+                                          {formatKeyName(chave)}:
+                                        </strong>
+                                        <span className="text-slate-700 font-medium text-sm">
+                                          {Array.isArray(valor) ? valor.join(', ') : String(valor || 'Não informado')}
+                                        </span>
+                                      </div>
+                                    ))}
+                                  </div>
+                                </div>
+                              )}
+
+                              {evento.dados.descricao_clinica && evento.dados.descricao_clinica !== "Atendimento registrado sem observações textuais adicionais." && (
+                                <p className="text-sm text-slate-800 leading-relaxed bg-slate-50/60 p-3 rounded-lg">
+                                  {evento.dados.descricao_clinica}
+                                </p>
+                              )}
+                              
+                              {evento.dados.procedimentos && evento.dados.procedimentos.length > 0 && (
+                                <div className="flex items-center gap-2 pt-1 flex-wrap">
+                                  <span className="text-xs font-bold text-slate-500 uppercase">Procedimentos:</span>
+                                  {evento.dados.procedimentos.map((p: any) => (
+                                    <span key={p.id} className="text-xs bg-pink-50 text-pink-700 border border-pink-200 px-3 py-1 rounded-lg font-bold">
+                                      {p.nome}
+                                    </span>
+                                  ))}
+                                </div>
+                              )}
+                            </>
+                          )}
+
+                          {evento.tipo === 'agendamento' && (
+                            <div className="flex items-center justify-between text-xs">
+                              <span className="text-slate-600 font-medium">{evento.subtitulo}</span>
+                              <span className={`font-bold px-2.5 py-0.5 rounded ${
+                                evento.dados.status === 'faltou' 
+                                  ? 'bg-red-100 text-red-800' 
+                                  : evento.dados.status === 'realizado'
+                                  ? 'bg-emerald-100 text-emerald-800'
+                                  : 'bg-slate-200 text-slate-700'
+                              }`}>
+                                {evento.dados.status.toUpperCase()}
+                              </span>
+                            </div>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {/* ABA 2: LAUDOS & PREVENTIVOS */}
+            {activeTab === 'laudos' && isClinico && (
+              <div className="space-y-4">
+                <div className="flex justify-between items-center bg-white p-4 rounded-xl border border-slate-200">
+                  <div>
+                    <h4 className="text-sm font-extrabold text-[#1D2E60] uppercase tracking-wider">Histórico de Exames Citopatológicos</h4>
+                    <p className="text-xs text-slate-500">Resultados e condutas registradas do laboratório de patologia.</p>
+                  </div>
+                </div>
+
+                {isLoadingPreventivos ? (
+                  <div className="text-center py-8 text-sm text-slate-400 animate-pulse font-medium">Buscando laudos e preventivos...</div>
+                ) : historicoPreventivos.length === 0 ? (
+                  <div className="bg-white p-8 text-center text-sm text-slate-400 rounded-2xl italic border border-slate-200">
+                    Nenhum laudo de preventivo registrado para esta paciente.
+                  </div>
+                ) : (
+                  <div className="space-y-3">
+                    {historicoPreventivos.map(prev => (
+                      <div key={prev.id} className="bg-white p-5 rounded-2xl border border-slate-200 space-y-3 shadow-2xs">
+                        <div className="flex justify-between items-center border-b border-slate-100 pb-2">
+                          <span className="text-xs font-bold text-[#1D2E60] font-mono">
+                            Data do Registro: {new Date(prev.data_registro).toLocaleDateString('pt-BR')}
+                          </span>
+                          <span className="text-xs text-slate-500 font-medium">
+                            Profissional: {prev.profissional_nome}
+                          </span>
+                        </div>
+                        <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
+                          <div className="bg-slate-50 p-3 rounded-xl border border-slate-100">
+                            <strong className="text-slate-700 block mb-0.5">Epitélio Representado:</strong>
+                            <span className="text-slate-600">{prev.epitelio_representado || 'Não informado'}</span>
+                          </div>
+                          <div className="bg-slate-50 p-3 rounded-xl border border-slate-100">
+                            <strong className="text-slate-700 block mb-0.5">Microbiologia:</strong>
+                            <span className="text-slate-600">{prev.microbiologia || 'Não informado'}</span>
+                          </div>
+                          <div className="md:col-span-2 bg-slate-50 p-3 rounded-xl border border-slate-100">
+                            <strong className="text-slate-700 block mb-0.5">Resultado Diagnóstico:</strong>
+                            <span className="text-slate-800 font-semibold">{prev.resultado || 'Sem resultado emitido'}</span>
+                          </div>
+                          {prev.conduta && (
+                            <div className="md:col-span-2 bg-pink-50 p-3 rounded-xl border border-pink-100">
+                              <strong className="text-pink-900 block mb-0.5 font-bold">Conduta Recomendada:</strong>
+                              <span className="text-pink-800 font-medium">{prev.conduta}</span>
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* ABA 3: AGENDAMENTOS - NOVA */}
+            {activeTab === 'agendamentos' && isClinico && (
+              <div className="space-y-4">
+                <div className="flex justify-between items-center bg-white p-4 rounded-xl border border-slate-200">
+                  <div>
+                    <h4 className="text-sm font-extrabold text-[#1D2E60] uppercase tracking-wider">
+                      Histórico de Agendamentos
+                    </h4>
+                    <p className="text-xs text-slate-500">
+                      Todos os agendamentos realizados por esta paciente.
+                    </p>
+                  </div>
+                  <button
+                    onClick={() => {
+                      onClose();
+                    }}
+                    className="px-3 py-1.5 bg-[#EA4A7A] text-white rounded-lg text-xs font-medium hover:bg-[#d0305f] transition-colors flex items-center gap-1"
+                  >
+                    <Calendar className="w-3.5 h-3.5" />
+                    Novo Agendamento
+                  </button>
+                </div>
+
+                {agendamentosPaciente.length === 0 ? (
+                  <div className="bg-white p-8 text-center text-sm text-slate-400 rounded-2xl italic border border-slate-200">
+                    Nenhum agendamento encontrado para esta paciente.
+                  </div>
+                ) : (
+                  <div className="space-y-3">
+                    {agendamentosPaciente.map(ag => {
+                      const color = STATUS_COLORS[ag.status] || 'bg-gray-100 text-gray-700';
+                      const label = STATUS_LABELS[ag.status] || ag.status;
+                      const isCancelled = ag.status === 'cancelado' || ag.status === 'faltou';
+                      const isCompleted = ag.status === 'realizado';
+                      const isConfirmed = ag.status === 'confirmado';
+
+                      return (
+                        <div 
+                          key={ag.id} 
+                          className={`bg-white p-4 rounded-xl border ${
+                            isCancelled 
+                              ? 'border-gray-200 opacity-60' 
+                              : isCompleted
+                                ? 'border-green-200'
+                                : 'border-slate-200'
+                          } shadow-sm hover:shadow-md transition-shadow`}
+                        >
+                          <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3">
+                            <div className="flex-1 min-w-0">
+                              <div className="flex items-center gap-2 flex-wrap">
+                                <span className="text-sm font-bold text-[#1D2E60] truncate">
+                                  {ag.especialidade?.nome || 'Atendimento Geral'}
+                                </span>
+                                <span className={`text-xs font-medium px-2.5 py-0.5 rounded-full border ${color}`}>
+                                  {label}
+                                </span>
+                              </div>
+                              <div className="flex items-center gap-4 mt-1 text-xs text-slate-500 flex-wrap">
+                                <span className="flex items-center gap-1">
+                                  <Calendar className="w-3.5 h-3.5" />
+                                  {formatDisplayDate(ag.data)}
+                                </span>
+                                <span className="flex items-center gap-1">
+                                  <Clock className="w-3.5 h-3.5" />
+                                  {ag.horario}
+                                </span>
+                                {ag.profissional_id && (
+                                  <span className="flex items-center gap-1 text-slate-400">
+                                    <User className="w-3.5 h-3.5" />
+                                    Profissional ID: {ag.profissional_id}
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+
+                            <div className="flex items-center gap-2 shrink-0 flex-wrap">
+                              {isConfirmed && (
+                                <button
+                                  onClick={() => handleOpenRescheduleModal(ag)}
+                                  className="px-3 py-1.5 bg-blue-500 hover:bg-blue-600 text-white rounded-lg text-xs font-medium transition-colors flex items-center gap-1"
+                                >
+                                  <Calendar className="w-3.5 h-3.5" />
+                                  Remarcar
+                                </button>
+                              )}
+                              <button
+                                onClick={() => handleVerAtendimento(ag)}
+                                className="px-3 py-1.5 bg-[#1D2E60] hover:bg-[#15224a] text-white rounded-lg text-xs font-medium transition-colors flex items-center gap-1"
+                              >
+                                <FileText className="w-3.5 h-3.5" />
+                                Ver Atendimento
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* ABA 4: FICHA RÁPIDA & CONTATO */}
+            {activeTab === 'cadastral' && (
+              <div className="bg-white border border-slate-200 rounded-2xl p-6 shadow-xs space-y-6">
+                <div className="border-b border-slate-100 pb-4">
+                  <h3 className="text-base font-black text-[#1D2E60] uppercase tracking-wide flex items-center gap-2">
+                    <User className="w-5 h-5 text-[#EA4A7A]" /> Ficha Cadastral e Informações de Contato
+                  </h3>
+                  <p className="text-xs text-slate-500 mt-0.5">Atualize os dados administrativos e endereço de contato da paciente.</p>
+                </div>
+
+                <PatientCadastralForm
+                  formData={cadastralData}
+                  onChange={setCadastralData}
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    handleSalvarCadastral();
+                  }}
+                  isSubmitting={isSubmittingCadastral}
+                />
+              </div>
+            )}
+
+          </div>
+        </motion.div>
+      </div>
+
+      {/* MODAL DE REMARCAÇÃO */}
+      {rescheduleAppointment && (
+        <RescheduleModal
+          isOpen={!!rescheduleAppointment}
+          onClose={handleCloseRescheduleModal}
+          appointment={rescheduleAppointment}
+          onSuccess={handleRescheduleSuccess}
+          currentUser={currentUser}
+        />
+      )}
+    </>
+  );
+};
+
+export default DossiePacienteModal;

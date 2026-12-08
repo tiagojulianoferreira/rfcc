@@ -1,0 +1,54 @@
+# ==============================================================================
+# Projeto LIGA (RFCC) - Extensão e Ensino
+# Arquivo de Configuração do Gitignore (Raiz Global)
+# ==============================================================================
+
+# --- AMBIENTE VIRTUAL ---
+# Ignora a pasta venv inteira. Os estudantes não devem subir bibliotecas nativas,
+# pois cada um instalará suas dependências localmente via requirements.txt.
+**/venv/
+
+# --- CACHES DO PYTHON ---
+# Ignora arquivos compilados (.pyc) e pastas de cache que o interpretador gera 
+# automaticamente ao ler ou executar os módulos.
+**/__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.pytest_cache/
+
+# --- BANCO DE DADOS E PERSISTÊNCIA ---
+# Ignora a pasta 'instance' e o banco SQLite (liga.db). Arquivos de bancos locais 
+# contêm dados fictícios de teste e não devem ser compartilhados via Git.
+**/instance/
+*.db
+*.sqlite3
+
+# --- ARQUIVOS DE CONFIGURAÇÃO DO SISTEMA E COMPILADORES ---
+# Ignora arquivos gerados por sistemas operacionais (como lixeiras locais ou índices)
+# e pastas ocultas de IDEs (como as configurações de projeto do VS Code).
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# --- LOGS E MONITORAMENTO ---
+# Ignora relatórios de erros ou arquivos de log gerados pelo Flask em execução.
+*.log
+backend/.env
+
+__pycache__/
+*.pyc
+instance/liga.db
+
+frontend/node_modules
+
+backend/instance/
+backend/__pycache__/
+backend/**/__pycache__/
+frontend/node_modules/
+frontend/dist/
+*.pyc
+.env
+.env.*
+!.env.example
