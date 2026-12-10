@@ -3,6 +3,10 @@ Projeto LIGA (RFCC) - Extensão e Ensino
 Ponto de Entrada (Entry Point) da API.
 """
 
+from dotenv import load_dotenv
+
+load_dotenv()
+
 # CORREÇÃO: Importa diretamente do pacote interno 'app'
 from app import create_app
 
