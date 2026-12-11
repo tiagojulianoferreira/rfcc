@@ -184,6 +184,14 @@ Get-Service RFCC-*
 ```
 
 
+```
+cd C:\rfcc\backend
+.\venv\Scripts\python.exe -m pip install --upgrade pip
+.\venv\Scripts\python.exe -m pip install -r requirements.txt waitress
+.\venv\Scripts\python.exe -m waitress --host=127.0.0.1 --port=5000 --threads=4 run:app
+
+```
+
 # Para tentar parar/remover caso precise recriar
 
 ```
