@@ -183,6 +183,13 @@ Start-Service RFCC-Backend, RFCC-Proxy
 Get-Service RFCC-*
 ```
 
+
+# Para tentar parar/remover caso precise recriar
+Stop-Service RFCC-Backend, RFCC-Proxy -Force -ErrorAction SilentlyContinue
+nssm remove RFCC-Backend confirm
+nssm remove RFCC-Proxy confirm
+
+
 Ambos devem aparecer com status **`Running`**.
 
 ---
